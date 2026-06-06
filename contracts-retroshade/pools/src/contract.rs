@@ -27,6 +27,8 @@ mod retroshade {
         pub ledger: u32,
         pub period: i32,
         pub new_shares_minted: i128,
+        // fetched from reflector only in retroshade execution, not in live contract
+        pub price: i128,
     }
 
     #[derive(Retroshade)]
@@ -235,12 +237,36 @@ impl Vault for Pool {
                 get_tot_liquidity(&env, period),
             );
 
+            // reflector call lives only here -- not in the live contract's deposit path.
+            // tests that recording mode can serve a cross-contract call to an external
+            // contract not declared in the original tx's footprint.
+            let price: i128 = if let Ok(oracle_id) = get_oracle_id(&env) {
+                let symbol = get_symbol(&env);
+                let external = get_external(&env);
+                if external {
+                    reflector::Client::new(&env, &oracle_id)
+                        .lastprice(&reflector::Asset::Other(symbol))
+                        .map(|p| p.price)
+                        .unwrap_or(0)
+                } else if let Some(asset) = get_oracle_asset(&env) {
+                    reflector::Client::new(&env, &oracle_id)
+                        .lastprice(&reflector::Asset::Stellar(asset))
+                        .map(|p| p.price)
+                        .unwrap_or(0)
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+
             DepositEvent {
                 from: from.clone(),
                 amount,
                 ledger: current_ledger,
                 period,
                 new_shares_minted: shares_to_mint,
+                price,
             }
             .emit(&env);
         }
